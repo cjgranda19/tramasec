@@ -1,0 +1,503 @@
+<?php
+$dg = function ($obj, $campo, $defecto = '') {
+    $valor = data_get($obj, $campo);
+    return ($valor === null || $valor === '') ? $defecto : $valor;
+};
+$fecha = function ($valor) {
+    return !empty($valor) ? \Carbon\Carbon::parse($valor)-&gt;format('d/m/Y') : '';
+};
+$tipoIdentificacion = function ($identificacion) {
+    $identificacion = trim((string) $identificacion);
+    if ($identificacion === '') { return ''; }
+    if (ctype_digit($identificacion) && strlen($identificacion) === 10) { return 'CÉDULA'; }
+    if (ctype_digit($identificacion) && strlen($identificacion) === 13) { return 'RUC'; }
+    return 'PASAPORTE';
+};
+// Los campos de catálogo llegan como ObjectId (24 hex): se traducen con Catalogos::get
+$catalogo = function ($valor) {
+    if ($valor === null || $valor === '') { return ''; }
+    return preg_match('/^[0-9a-f]{24}$/i', (string) $valor) ? \App\Servicios\Catalogos::get($valor) : $valor;
+};
+$nombreCompleto = function ($obj) use ($dg) {
+    $nombre = $dg($obj, 'primer_nombre') . ' ' . $dg($obj, 'segundo_nombre') . ' ' . $dg($obj, 'primer_apellido') . ' ' . $dg($obj, 'segundo_apellido');
+    return trim(preg_replace('/\s+/', ' ', $nombre));
+};
+$moneda = function ($valor) {
+    return '$ ' . number_format((float) $valor, 2, ',', '.');
+};
+
+$titular = $informacion_titular ?? null;
+$pago    = $informacion_pago ?? null;
+$cot     = $cotizador ?? null;
+
+// ===================== CANASTA VIDA ASSIST ANUAL (póliza 510102) =====================
+// Producto de un solo plan. Valor asegurado y prima son FIJOS del producto (así vienen en el certificado, no son variables).
+$nombre_plan     = 'Canasta Vida Assist Anual';
+$valor_asegurado = 24000;
+$prima_total     = 484.28;
+
+// Enlace a las condiciones generales y particulares de la póliza
+$link_condiciones = 'https://seguroscondor.com';
+
+// ===================== DATOS DEL ASEGURADO =====================
+$nombre_asegurado    = $nombreCompleto($titular);
+$identificacion      = $dg($titular, 'identificacion', $dg($titular, 'cedula', $dg($titular, 'pasaporte', $dg($titular, 'ruc'))));
+$tipo_identificacion = $catalogo(data_get($titular, 'tipo_identificacion')) ?: $tipoIdentificacion($identificacion);
+$fecha_nacimiento    = $fecha(data_get($titular, 'fecha_nacimiento'));
+$nacionalidad        = $catalogo(data_get($titular, 'nacionalidad'));
+$genero              = $catalogo(data_get($titular, 'genero'));
+$celular             = $dg($titular, 'celular');
+$correo              = $dg($titular, 'email');
+// "provincia" puede venir combinada como PROVINCIA/CANTÓN/PARROQUIA (ej. PICHINCHA/QUITO/CARCELEN)
+$ubicacion  = array_map('trim', explode('/', (string) $dg($titular, 'provincia')));
+$provincia  = $ubicacion[0] ?? '';
+$ciudad     = $dg($titular, 'ciudad', $ubicacion[1] ?? '');
+$canton     = $dg($titular, 'canton', $ubicacion[1] ?? '');
+$ubicacion_texto = implode(' / ', array_filter([$provincia, $ciudad, $canton], function ($v) { return $v !== ''; }));
+
+$numero_poliza      = $dg($cot, 'numero_poliza', $dg($contrato ?? null, 'numero_poliza', '510102'));
+$numero_certificado = $dg($cot, 'numero_certificado', $dg($contrato ?? null, 'numero_certificado'));
+$fecha_emision_raw  = data_get($cot, 'fecha_emision') ?: (data_get($contrato ?? null, 'created_at') ?: \Carbon\Carbon::now());
+$fecha_emision      = $fecha($fecha_emision_raw);
+$fecha_inicio       = $fecha(data_get($cot, 'inicio_vigencia')) ?: $fecha_emision;
+
+// Fecha en letras para "Emitido en Guayaquil, el ..."
+$mesesNombres = [1 =&gt; 'enero', 2 =&gt; 'febrero', 3 =&gt; 'marzo', 4 =&gt; 'abril', 5 =&gt; 'mayo', 6 =&gt; 'junio', 7 =&gt; 'julio', 8 =&gt; 'agosto', 9 =&gt; 'septiembre', 10 =&gt; 'octubre', 11 =&gt; 'noviembre', 12 =&gt; 'diciembre'];
+$fecha_emision_c     = \Carbon\Carbon::parse($fecha_emision_raw);
+$fecha_emision_larga = $fecha_emision_c-&gt;format('j') . ' de ' . $mesesNombres[(int) $fecha_emision_c-&gt;format('n')] . ' de ' . $fecha_emision_c-&gt;format('Y');
+
+// ===================== MEDIO DE PAGO =====================
+// Forma de pago del catálogo + últimos 4 dígitos de la tarjeta o cuenta (si existen)
+$medio_pago   = trim((string) $catalogo(data_get($pago, 'forma_pago')));
+$numero_medio = preg_replace('/\D/', '', (string) $dg($pago, 'numero_tarjeta', $dg($pago, 'numero_cuenta')));
+if (strlen($numero_medio) &gt;= 4) {
+    $medio_pago = trim($medio_pago . ' ****' . substr($numero_medio, -4));
+}
+
+// ===================== FUENTE MYRIAD PRO =====================
+// Myriad Pro es una fuente con licencia de Adobe: el generador de PDF solo la usa si puede cargar el archivo.
+// Coloque aquí la URL (o ruta absoluta del servidor) de cada archivo .ttf/.otf. Deben llenarse las tres; si falta alguna, se usa Arial.
+$fuente_myriad_regular = '';
+$fuente_myriad_negrita = '';
+$fuente_myriad_cursiva = '';
+$usar_myriad = $fuente_myriad_regular !== '' && $fuente_myriad_negrita !== '' && $fuente_myriad_cursiva !== '';
+
+// ===================== IMÁGENES =====================
+$img_cabecera = "data:image/jpeg;base64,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";
+$img_firma    = "data:image/png;base64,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";
+?>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>Certificado de Cobertura - Canasta Vida Assist Anual</title>
+<?php if ($usar_myriad) { ?>
+<style type="text/css">
+    @font-face {
+        font-family: 'Myriad Pro';
+        font-style: normal;
+        font-weight: normal;
+        src: url('<?php echo $fuente_myriad_regular; ?>');
+    }
+
+    @font-face {
+        font-family: 'Myriad Pro';
+        font-style: normal;
+        font-weight: bold;
+        src: url('<?php echo $fuente_myriad_negrita; ?>');
+    }
+
+    @font-face {
+        font-family: 'Myriad Pro';
+        font-style: italic;
+        font-weight: normal;
+        src: url('<?php echo $fuente_myriad_cursiva; ?>');
+    }
+</style>
+<?php } ?>
+<style type="text/css">
+    @page {
+        size: A4 portrait;
+        margin: 42mm 20mm 32mm 20mm;
+    }
+
+    * {
+        box-sizing: border-box;
+    }
+
+    body {
+        margin: 0;
+        padding: 0;
+        font-family: 'Myriad Pro', Arial, Helvetica, sans-serif;
+        font-size: 10pt;
+        line-height: 1.3;
+        color: #000000;
+    }
+
+    /* MEMBRETE (franja superior e inferior en todas las páginas) */
+    .cabecera {
+        position: fixed;
+        top: -42mm;
+        left: -20mm;
+        width: 210mm;
+        height: 39.3mm;
+    }
+
+    .pie {
+        position: fixed;
+        bottom: -32mm;
+        left: -20mm;
+        width: 210mm;
+        height: 28.1mm;
+    }
+
+    .cabecera img {
+        display: block;
+        width: 210mm;
+        height: 100%;
+    }
+
+    /* PIE: texto real (se puede seleccionar y copiar) */
+    .pie-web {
+        height: 4.7mm;
+        padding-top: 0.6mm;
+        text-align: center;
+        font-size: 8pt;
+        line-height: 1;
+        font-weight: bold;
+        color: #3A2953;
+    }
+
+    .pie-banda {
+        height: 23.4mm;
+        padding-top: 4.2mm;
+        background-color: #3A2953;
+        color: #E6E1EE;
+        text-align: center;
+        font-size: 8pt;
+        line-height: 1.3;
+    }
+
+    .pie-banda .negrita {
+        color: #FFFFFF;
+    }
+
+    /* TÍTULOS */
+    .titulo {
+        text-align: center;
+        font-size: 17pt;
+        font-weight: bold;
+        color: #0000A0;
+    }
+
+    .subtitulo {
+        text-align: center;
+        font-size: 12pt;
+        color: #260A6F;
+    }
+
+    .titulo-plan {
+        text-align: center;
+        font-size: 13pt;
+        font-weight: bold;
+        color: #260A6F;
+        margin-top: 3px;
+        margin-bottom: 8px;
+    }
+
+    .barra {
+        background-color: #0000A0;
+        color: #ffffff;
+        font-weight: bold;
+        padding: 1px 4px;
+        margin: 12px 0 5px 0;
+    }
+
+    /* TABLAS DE DATOS (con div: cada fila es un contenedor y sus celdas comparten altura).
+       La línea horizontal va ARRIBA de cada celda: así el fondo lila de la fila siguiente no la tapa. */
+    .tabla {
+        width: 100%;
+        border-left: 0.75pt solid #9AA3D9;
+        border-bottom: 0.75pt solid #9AA3D9;
+    }
+
+    .fila {
+        display: table;
+        width: 100%;
+        table-layout: fixed;
+    }
+
+    .celda {
+        display: table-cell;
+        vertical-align: top;
+        border-top: 0.75pt solid #9AA3D9;
+        border-right: 0.75pt solid #9AA3D9;
+        padding: 2px 4px;
+    }
+
+    .celda.etiqueta {
+        background-color: #E9ECFF;
+        color: #260A6F;
+        font-weight: bold;
+    }
+
+    .celda.cabeza {
+        background-color: #E9ECFF;
+        font-weight: bold;
+    }
+
+    /* Celda de etiqueta que continúa la de arriba (equivale a un rowspan): sin línea superior visible */
+    .celda.continua {
+        border-top-color: #E9ECFF;
+    }
+
+    .w18 { width: 18%; }
+    .w20 { width: 20%; }
+    .w30 { width: 30%; }
+    .w32 { width: 32%; }
+    .w68 { width: 68%; }
+
+    .derecha {
+        text-align: right;
+    }
+
+    /* TEXTO */
+    .parrafo {
+        text-align: justify;
+        margin: 0 0 4px 0;
+    }
+
+    .negrita {
+        font-weight: bold;
+    }
+
+    .subtitulo-azul {
+        color: #0000A0;
+        font-weight: bold;
+        margin: 6px 0 2px 0;
+    }
+
+    .subtitulo-negro {
+        font-weight: bold;
+        margin: 6px 0 2px 0;
+    }
+
+    /* Listas con sangría francesa: la viñeta queda a la izquierda y el texto alineado aunque haga salto de línea */
+    .item-lista {
+        text-align: justify;
+        padding-left: 6mm;
+        text-indent: -4mm;
+    }
+
+    .item-lista .vineta {
+        display: inline-block;
+        width: 4mm;
+        text-indent: 0;
+    }
+
+    /* FIRMA */
+    .bloque-firma {
+        text-align: center;
+        margin-top: 4px;
+    }
+
+    .linea-firma {
+        width: 62mm;
+        margin: 0 auto;
+        border-top: 1px solid #000000;
+        padding-top: 2px;
+        font-weight: bold;
+    }
+
+    .nota-gris {
+        color: #595959;
+        font-style: italic;
+        text-align: center;
+        margin-top: 8px;
+    }
+
+    .salto-pagina {
+        page-break-before: always;
+    }
+</style>
+
+<div class="cabecera"><img src="<?php echo $img_cabecera; ?>" alt="Seguros Cóndor"></div>
+<div class="pie">
+    <div class="pie-web">www.seguroscondor.com</div>
+    <div class="pie-banda">
+        <div><span class="negrita">Matriz Guayaquil</span>: Francisco de P. Icaza 302, edificio Seguros Cóndor Piso 6. Teléfonos: 04-2565-888</div>
+        <div><span class="negrita">Sucursal Quito</span>: Lizardo García E10-80 y Av. 12 de Octubre, edificio Alto Aragón piso 6A. Teléfonos: 02-3825-470</div>
+        <div><span class="negrita">Agencia Machala</span>: Av. 25 de Junio, Ciudad del Sol, Galería del Sol local #18. Teléfonos: 07-2797-031 / Cel: 09-8071-2549</div>
+        <div><span class="negrita">Agencia Ambato</span>: Av. Rodrigo Pachano 12-222 y Montalvo. Teléfonos: 03-2512-358 / Cel: 099-3885388</div>
+    </div>
+</div>
+
+<!-- =============================== PÁGINA 1 =============================== -->
+<div class="titulo">CERTIFICADO DE COBERTURA</div>
+<div class="subtitulo">Seguro de Vida Colectivo</div>
+<div class="titulo-plan"><?php echo e($nombre_plan); ?></div>
+
+<!-- DATOS DEL ASEGURADO -->
+<div class="barra">DATOS DEL ASEGURADO</div>
+<div class="tabla">
+    <div class="fila">
+        <div class="celda w18 etiqueta">Nombre del asegurado</div>
+        <div class="celda w32"><?php echo e($nombre_asegurado); ?></div>
+        <div class="celda w20 etiqueta">Identificación</div>
+        <div class="celda w30"><?php echo e($tipo_identificacion); ?><br><?php echo e($identificacion); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w18 etiqueta">Fecha de nacimiento</div>
+        <div class="celda w32"><?php echo e($fecha_nacimiento); ?></div>
+        <div class="celda w20 etiqueta">Nacionalidad</div>
+        <div class="celda w30"><?php echo e($nacionalidad); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w18 etiqueta">Género</div>
+        <div class="celda w32"><?php echo e($genero); ?></div>
+        <div class="celda w20 etiqueta">Celular</div>
+        <div class="celda w30"><?php echo e($celular); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w18 etiqueta">Correo electrónico</div>
+        <div class="celda w32"><?php echo e($correo); ?></div>
+        <div class="celda w20 etiqueta">Provincia / ciudad / cantón</div>
+        <div class="celda w30"><?php echo e($ubicacion_texto); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w18 etiqueta">Póliza N.º</div>
+        <div class="celda w32"><?php echo e($numero_poliza); ?></div>
+        <div class="celda w20 etiqueta">Certificado N.º</div>
+        <div class="celda w30"><?php echo e($numero_certificado); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w18 etiqueta">Fecha de emisión</div>
+        <div class="celda w32"><?php echo e($fecha_emision); ?></div>
+        <div class="celda w20 etiqueta">Vigencia desde</div>
+        <div class="celda w30"><?php echo e($fecha_inicio); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w18 etiqueta">Producto / plan</div>
+        <div class="celda w32"><?php echo e($nombre_plan); ?></div>
+        <div class="celda w20 etiqueta continua">&nbsp;</div>
+        <div class="celda w30">&nbsp;</div>
+    </div>
+</div>
+
+<!-- COBERTURAS -->
+<div class="barra" style="margin-top: 18px;">COBERTURAS</div>
+<div class="tabla">
+    <div class="fila">
+        <div class="celda w68 cabeza">Coberturas</div>
+        <div class="celda w32 cabeza">Valor asegurado</div>
+    </div>
+    <div class="fila">
+        <div class="celda w68">Muerte por cualquier causa</div>
+        <div class="celda w32 derecha"><?php echo e($moneda($valor_asegurado)); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w68">Asistencias</div>
+        <div class="celda w32 derecha">Servicio Asistencia ABI Doctor</div>
+    </div>
+</div>
+
+<!-- PRIMA DEL SEGURO -->
+<div class="barra" style="margin-top: 18px;">PRIMA DEL SEGURO</div>
+<div class="tabla">
+    <div class="fila">
+        <div class="celda w68 etiqueta">Prima total (incluidos impuestos)</div>
+        <div class="celda w32 derecha"><?php echo e($moneda($prima_total)); ?></div>
+    </div>
+    <div class="fila">
+        <div class="celda w68 etiqueta">Periodicidad de pago</div>
+        <div class="celda w32 derecha">Anual</div>
+    </div>
+    <div class="fila">
+        <div class="celda w68 etiqueta">Medio de pago</div>
+        <div class="celda w32 derecha"><?php echo e($medio_pago); ?></div>
+    </div>
+</div>
+
+<!-- LÍMITES DE EDAD -->
+<div class="barra" style="margin-top: 18px;">LÍMITES DE EDAD</div>
+<div class="tabla">
+    <div class="fila">
+        <div class="celda w68 etiqueta">Edad de ingreso</div>
+        <div class="celda w32 derecha">18 a 65 años cumplidos para el titular</div>
+    </div>
+    <div class="fila">
+        <div class="celda w68 etiqueta">Edad de permanencia</div>
+        <div class="celda w32 derecha">Hasta los 70 años cumplidos.</div>
+    </div>
+</div>
+
+<!-- =============================== PÁGINA 2 =============================== -->
+<div class="salto-pagina"></div>
+
+<!-- DETALLE DE LAS COBERTURAS -->
+<div class="barra" style="margin-top: 0;">DETALLE DE LAS COBERTURAS (RESUMEN)</div>
+<div class="parrafo negrita">La información de este certificado es un resumen de las coberturas, exclusiones y condiciones del seguro. Las condiciones generales y particulares de la póliza, que rigen el contrato, pueden consultarse en: <?php echo e($link_condiciones); ?></div>
+
+<div class="subtitulo-azul">MUERTE POR CUALQUIER CAUSA</div>
+<div class="parrafo">La compañía cubre al Asegurado, el riesgo de muerte por cualquier causa del asegurado, en cualquier parte del mundo en que se encuentre.</div>
+<div class="subtitulo-negro">EXCLUSIONES:</div>
+<div class="parrafo">Suicidio durante el primer (1) año de haber estado ininterrumpidamente en pleno vigor esta póliza o desde la fecha de su última rehabilitación.</div>
+<div class="parrafo">El valor asegurado se pagará a los beneficiarios correspondientes dividido a manera de una renta mensual durante 12 meses o en un pago único; sin exceder en ningún caso el valor máximo asegurado indicado.</div>
+
+<div class="parrafo">SERVICIO DE ASISTENCIA ABI DOCTOR – SERVICIO PROVISTO A TRAVÉS DE NESEC</div>
+<div class="parrafo">Para hacer uso de esta asistencia el afiliado del servicio deberá comunicarse siempre a las líneas telefónicas Costa: 043714386 Sierra: 023944636; para coordinar la atención.</div>
+<div class="parrafo">El seguro incluye un servicio de asistencia para el Titular y su familia (Cónyuge legal o unión de hecho debidamente declarada e hijos legales del titular). La edad máxima de asistencia para la cónyuge o unión de hecho legalmente reconocida será la misma del titular; hijos legales del titular hasta los 18 años de edad.</div>
+<div class="parrafo">Los servicios de asistencia estarán disponibles una vez superado el periodo de carencia de 30 días desde la inclusión a la póliza.</div>
+<div class="parrafo">CONSULTA MEDICINA GENERAL – TELEMEDICINA: Previa solicitud del afiliado se asistirá en la consulta médica general por enfermedad, mediante videollamada, incluye un chat interactivo, para asesorarlo y darle indicaciones que permitan mejorar su estado de salud.</div>
+<div class="parrafo">CONSULTA MEDICINA GENERAL – TELEFÓNICA: En caso de que el afiliado tenga dificultades en la conexión de internet, podrá acceder a la consulta médica mediante llamada telefónica convencional.</div>
+<div class="parrafo">CONSULTA MÉDICA GENERAL EN CONSULTORIO: En caso de presentar alguna afectación médica por enfermedad, que requiera de atención presencial, el afiliado podrá acceder a la consulta médica general en consultorio, a través de la red de prestadores disponible a nivel nacional.</div>
+<div class="parrafo">CONSULTA MÉDICA GINECOLÓGICA EN CONSULTORIO: Previa solicitud del afiliado se asistirá en la consulta ginecológica en consultorio, para atender enfermedades propias de la mujer, a través de la red de prestadores a nivel nacional.</div>
+<div class="parrafo">CONSULTA MÉDICA PEDIÁTRICA EN CONSULTORIO: Se asistirá en la consulta pediátrica en consultorio por enfermedad y para la evaluación del crecimiento y desarrollo del niño, a través de la red de prestadores a nivel nacional.</div>
+<div class="parrafo">CONSULTA MÉDICA TRAUMATOLÓGICA EN CONSULTORIO: Se brindará atención en consulta traumatológica en consultorio, para la evaluación y manejo de lesiones o molestias osteomusculares, a través de nuestra red de prestadores a nivel nacional.</div>
+<div class="parrafo">CONSULTA MÉDICA GASTROENTEROLÓGICA EN CONSULTORIO: Se asistirá en consulta de gastroenterología en consultorio, para la evaluación y manejo de molestias o patologías del sistema digestivo, a través de nuestra red de prestadores a nivel nacional.</div>
+<div class="parrafo">SEGUIMIENTO TELEFÓNICO ENFERMERA: Con el objetivo de monitorear la evolución del paciente, posterior a la atención médica, se realizará el seguimiento al paciente vía telefónica.</div>
+<div class="parrafo">RETIRO DE MEDICAMENTOS: Como resultado de la cita médica coordinada por Nesec, si el doctor emite una receta, el afiliado podrá acceder al servicio de retiro de medicamentos en farmacias afiliadas, conforme a la prescripción médica y al listado de vademécum autorizado. Se cubrirá hasta el 80% del valor de la receta y hasta 1 receta por cita bajo el listado de medicamentos aprobados por el proveedor.</div>
+<div class="parrafo">SALA DE EMERGENCIAS: Si el afiliado, producto de una enfermedad, requiere de atención inmediata, contará con el servicio de sala de emergencia para ser estabilizado, incluye el derecho de atención de emergencia, batería de exámenes simples, imágenes simples y medicamentos, con un monto tope de hasta $200. El servicio cubrirá hasta el 80% del monto tope indicado.</div>
+<div class="parrafo">TRASLADO MÉDICO TERRESTRE – AMBULANCIA: En caso de presentarse una emergencia por enfermedad, y el afiliado de requerir traslado a un centro hospitalario, el afiliado contará con traslado médico terrestre en ambulancia, que incluye la estabilización del paciente, la administración de medicamentos en el sitio y la derivación al centro hospitalario más cercano, de acuerdo con la infraestructura de la localidad.</div>
+<div class="parrafo">Los servicios se prestarán únicamente a través de la red de prestadores disponibles para tal efecto.</div>
+<div class="subtitulo-negro">EXCLUSIONES</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Servicios a libre elección de prestadores.</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Reembolso de gastos.</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Servicios no contemplados dentro de los beneficios.</div>
+
+<!-- EN CASO DE SINIESTRO -->
+<div class="barra">EN CASO DE SINIESTRO</div>
+<div class="subtitulo-azul" style="margin-top: 0;">AVISO DE SINIESTROS:</div>
+<div class="parrafo">En caso de fallecimiento del asegurado, el beneficiario podrá dar aviso del siniestro a la compañía dentro del límite máximo de tres (3) años, contados a partir de la ocurrencia del siniestro. En caso de accidente, el Asegurado o el Beneficiario podrán dar aviso del siniestro a la compañía dentro del límite máximo de quince (15) días, contados a partir de la ocurrencia del siniestro. El aviso deberá contener la identificación del asegurado, la hora, fecha, lugar y descripción del evento. El Asegurado o el Beneficiario podrá justificar la imposibilidad de dar aviso del siniestro en el término señalado o pactado, en tanto hubiere estado imposibilitado físicamente, por caso fortuito o fuerza mayor, de cumplir con este deber.</div>
+<div class="parrafo negrita">Para reportar un siniestro comuníquese con Seguros Cóndor al 04-2565-888 (Matriz Guayaquil) o escriba a siniestrosmasivos@seguroscondor.com.</div>
+
+<div class="subtitulo-azul">DOCUMENTOS PARA PRESENTAR EN CASO DE SINIESTROS:</div>
+<div class="subtitulo-azul" style="margin-top: 2px;">MUERTE POR CUALQUIER CAUSA</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Formulario de reclamación.</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Acta de defunción.</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Partida de nacimiento o copia de cédula de ciudadanía del Asegurado y sus beneficiarios.</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Historia Clínica.</div>
+<div class="item-lista"><span class="vineta">&bull;</span>Posesión Efectiva (En caso de no haber declarado beneficiarios en la solicitud firmada).</div>
+<div class="subtitulo-negro" style="margin-top: 2px;">SERVICIOS DE ASISTENCIA ABI DOCTOR:</div>
+<div class="parrafo">Para hacer uso de esta asistencia el afiliado del servicio deberá comunicarse siempre a las líneas telefónicas Costa: 043714386 Sierra: 023944636; para coordinar la atención.</div>
+<div class="parrafo negrita">La Compañía podrá solicitar otro documento adicional que sea necesario para la atención del siniestro.</div>
+
+<!-- BENEFICIARIOS -->
+<div class="barra">BENEFICIARIOS</div>
+<div class="parrafo">Son beneficiarios las personas designadas por el Asegurado en la solicitud firmada, en los porcentajes allí indicados. Si se designó un beneficiario a título oneroso y existe una diferencia entre el saldo de la deuda y la suma asegurada de este certificado, la diferencia será entregada a los demás beneficiarios designados. A falta de designación, serán beneficiarios los herederos legales del Asegurado.</div>
+
+<!-- CONDICIONES DEL CERTIFICADO -->
+<div class="barra">CONDICIONES DEL CERTIFICADO</div>
+<div class="parrafo">Este certificado se emite con base en la solicitud firmada por el Asegurado y en las declaraciones contenidas en ella, que forman parte del contrato de seguro. Toda falsa declaración o reticencia vicia de nulidad relativa el contrato de seguro, conforme a lo establecido en la Ley.</div>
+<div class="parrafo">La prima se debita del medio de pago autorizado por el Asegurado en la solicitud, con la periodicidad indicada en este certificado. El Asegurado cuenta con un período de gracia de noventa (90) días para el pago de la prima; si vencido este plazo la prima no ha sido pagada, la Compañía podrá cancelar el seguro por falta de pago.</div>
+<div class="parrafo">El seguro se renueva automáticamente en cada período, salvo que el Asegurado manifieste por escrito su decisión de no continuar.</div>
+<div class="parrafo">Compañía de Seguros Cóndor S.A., como responsable del tratamiento, trata los datos personales del Asegurado para administrar este seguro, conforme a la Ley Orgánica de Protección de Datos Personales y a su Aviso de Privacidad, disponible en https://seguroscondor.com/politica-de-proteccion-de-datos. Para ejercer sus derechos de información, acceso, rectificación y actualización, eliminación, oposición, portabilidad, suspensión del tratamiento y a no ser objeto de decisiones automatizadas, o para revocar su consentimiento, el Asegurado puede escribir a datospersonales@seguroscondor.com.</div>
+<div class="parrafo">Para consultas y requerimientos, el Asegurado puede escribir a atencionmasivos@seguroscondor.com o comunicarse con las oficinas de Seguros Cóndor indicadas al pie de este documento.</div>
+
+<div class="negrita" style="margin-top: 8px;">Emitido en Guayaquil, el <?php echo e($fecha_emision_larga); ?>.</div>
+
+<!-- FIRMA -->
+<div class="bloque-firma" style="page-break-inside: avoid;">
+    <img src="<?php echo $img_firma; ?>" alt="Firma autorizada" style="width: 16.7mm; height: 20mm;">
+    <div class="linea-firma">FIRMA AUTORIZADA</div>
+    <div class="negrita" style="color: #0000A0;">COMPAÑÍA DE SEGUROS CÓNDOR S.A.</div>
+    <div class="nota-gris">Documento generado electrónicamente por Compañía de Seguros Cóndor S.A.; no requiere la firma del Asegurado. La solicitud firmada por el Asegurado forma parte de este certificado.</div>
+    <div style="margin-top: 2px;">El Asegurado podrá solicitar a la Superintendencia de Compañías, Valores y Seguros la verificación de este texto.</div>
+</div>
